@@ -48,8 +48,8 @@ func GetUserDetails(w http.ResponseWriter, r *http.Request) {
 			UserAgent:    c.UserAgent,
 			ConnectedAt:  c.ConnectedAt,
 		}
-		if c.Geo != nil {
-			client.Geo = c.Geo.CountryCode
+		if geo := c.GetGeo(); geo != nil {
+			client.Geo = geo.CountryCode
 		}
 
 		clients[i] = client

@@ -234,15 +234,8 @@ export const ClientConfigStore: FC = () => {
         return;
       }
 
-      // Check localStorage viewer auth flag
-      const savedAuth = getLocalStorage(VIEWER_AUTH_KEY);
-      if (savedAuth) {
-        setViewerAuthenticated(true);
-        setViewerAuthCheckComplete(true);
-        return;
-      }
-
-      // Fallback: check server-side cookie
+      // Always verify against the server cookie so a password change or expired
+      // cookie invalidates stale localStorage flags.
       const response = await fetch('/api/viewer/status');
       if (!response.ok) {
         setViewerAuthCheckComplete(true);
@@ -251,8 +244,10 @@ export const ClientConfigStore: FC = () => {
       const data = await response.json();
       if (!data.passwordEnabled || data.authenticated) {
         setViewerAuthenticated(true);
-        // Also save to localStorage for future visits
         setLocalStorage(VIEWER_AUTH_KEY, 'true');
+      } else {
+        setLocalStorage(VIEWER_AUTH_KEY, '');
+        setViewerAuthenticated(false);
       }
     } catch (error) {
       console.error('Failed to check viewer auth status:', error);
@@ -538,7 +533,9 @@ export const ClientConfigStore: FC = () => {
     if (!(window as any).configHydration) {
       updateClientConfig();
     }
-    handleUserRegistration();
+    if (getLocalStorage(ACCESS_TOKEN_KEY)) {
+      handleUserRegistration();
+    }
     if (!(window as any).statusHydration) {
       updateServerStatus();
     }

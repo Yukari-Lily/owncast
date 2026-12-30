@@ -1,8 +1,9 @@
 # Recreate this file via
 # find static -type d -print0 | xargs -0 -I {} echo "{}/* linguist-vendored" | xclip -selection clipboard
 
-# Keep the pre-commit hook as LF on every platform; CRLF would break its shebang.
+# Keep the pre-commit hook and shell scripts as LF on every platform; CRLF would break shebangs.
 .githooks/pre-commit text eol=lf
+*.sh text eol=lf
 
 static/* linguist-vendored
 docs/api/* linguist-documentation

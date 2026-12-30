@@ -3,12 +3,15 @@ package data
 import (
 	"crypto/hmac"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
+	stderrors "errors"
 	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/owncast/owncast/config"
@@ -1049,33 +1052,41 @@ const (
 	viewerAuthSecretKeyKey = "viewer_auth_secret_key"
 )
 
+var viewerAuthSecretMu sync.Mutex
+
 // getViewerAuthSecretKey returns the per-installation HMAC secret, generating one if needed.
-func getViewerAuthSecretKey() string {
-	key, _ := _datastore.GetString(viewerAuthSecretKeyKey)
-	if key == "" {
-		// Generate a random 32-byte secret
-		randomBytes := make([]byte, 32)
-		for i := range randomBytes {
-			randomBytes[i] = byte(i) // will be overwritten by crypto/rand
-		}
-		// Use the existing utils function for random string generation
-		newKey, err := utils.GenerateRandomString(64)
-		if err != nil {
-			log.Errorln("Failed to generate viewer auth secret key:", err)
-			return "fallback_secret_do_not_use_in_production"
-		}
-		if err := _datastore.SetString(viewerAuthSecretKeyKey, newKey); err != nil {
-			log.Errorln("Failed to save viewer auth secret key:", err)
-		}
-		return newKey
+func getViewerAuthSecretKey() (string, error) {
+	viewerAuthSecretMu.Lock()
+	defer viewerAuthSecretMu.Unlock()
+
+	key, err := _datastore.GetString(viewerAuthSecretKeyKey)
+	if err != nil && !stderrors.Is(err, sql.ErrNoRows) {
+		return "", err
 	}
-	return key
+	if key != "" {
+		return key, nil
+	}
+
+	newKey, err := utils.GenerateRandomString(64)
+	if err != nil {
+		return "", err
+	}
+	if err := _datastore.SetString(viewerAuthSecretKeyKey, newKey); err != nil {
+		log.Errorln("Failed to save viewer auth secret key:", err)
+		return "", err
+	}
+	return newKey, nil
 }
 
 // GenerateViewerAuthCookieValue generates the HMAC cookie value for viewer auth.
+// Returns an empty string if the signing secret cannot be loaded or generated.
 func GenerateViewerAuthCookieValue() string {
 	password := GetViewerPassword()
-	secretKey := getViewerAuthSecretKey()
+	secretKey, err := getViewerAuthSecretKey()
+	if err != nil || secretKey == "" {
+		log.Errorln("Failed to get viewer auth secret key:", err)
+		return ""
+	}
 	mac := hmac.New(sha256.New, []byte(secretKey))
 	mac.Write([]byte(password))
 	return hex.EncodeToString(mac.Sum(nil))
@@ -1083,7 +1094,13 @@ func GenerateViewerAuthCookieValue() string {
 
 // ValidateViewerAuthCookieValue validates a viewer auth cookie value.
 func ValidateViewerAuthCookieValue(cookieValue string) bool {
+	if cookieValue == "" {
+		return false
+	}
 	expected := GenerateViewerAuthCookieValue()
+	if expected == "" {
+		return false
+	}
 	return hmac.Equal([]byte(cookieValue), []byte(expected))
 }
 

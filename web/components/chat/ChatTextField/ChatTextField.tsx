@@ -142,6 +142,7 @@ const isInteractiveTarget = (target: EventTarget | null) => {
 
 const isCharacterKey = (key: string) => key.length === 1 && key !== ' ';
 const isFunctionKey = (key: string) => /^F(?:[1-9]|1[0-2])$/.test(key);
+const isImeStartKey = (event: KeyboardEvent) => event.key === 'Process' || event.keyCode === 229;
 
 export const ChatTextField: FC<ChatTextFieldProps> = ({ defaultText, enabled, focusInput }) => {
   const [characterCount, setCharacterCount] = useState(defaultText?.length);
@@ -280,12 +281,14 @@ export const ChatTextField: FC<ChatTextFieldProps> = ({ defaultText, enabled, fo
       if (isTextEntryTarget(event.target) || isFunctionKey(event.key)) return;
 
       focusContentEditableAtEnd(false);
-      if (!isCharacterKey(event.key)) {
-        event.preventDefault();
+      // Let IME composition-start and printable character keys flow natively
+      // into the freshly focused input so the very first pinyin keystroke
+      // opens the candidate popup instead of being inserted as raw ASCII.
+      if (isImeStartKey(event) || isCharacterKey(event.key)) {
+        setEmojiOpen(open => (open ? false : open));
         return;
       }
 
-      insertTextAtEnd(event.key);
       event.preventDefault();
     };
 

@@ -2,6 +2,7 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -48,9 +49,22 @@ func OneBotConfiguration(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+const maxOneBotConfigBodyBytes = 64 * 1024
+
 func setOneBotConfiguration(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxOneBotConfigBodyBytes)
 	var request oneBotConfigurationRequest
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		var maxBytesErr *http.MaxBytesError
+		if errors.As(err, &maxBytesErr) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"success": false,
+				"message": "OneBot 配置请求体过大",
+			})
+			return
+		}
 		controllers.WriteSimpleResponse(w, false, "无法解析 OneBot 配置")
 		return
 	}

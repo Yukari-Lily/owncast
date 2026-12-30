@@ -1,10 +1,13 @@
 package data
 
 import (
+	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	pathpkg "path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -22,6 +25,8 @@ import (
 var (
 	emojiCacheMu       sync.Mutex
 	emojiCacheData     = make([]models.CustomEmoji, 0)
+	emojiCacheJSON     []byte
+	emojiCacheETag     string
 	emojiCacheModTime  time.Time
 	emojiCacheLastScan time.Time
 )
@@ -42,6 +47,37 @@ func normalizeEmojiName(fileBase string) string {
 		}
 	}
 	return fileBase
+}
+
+func formatEmojiEntry(baseDir, walkPath string, d os.DirEntry) models.CustomEmoji {
+	emojiPath := pathpkg.Join(baseDir, walkPath)
+	fileName := d.Name()
+	fileBase := fileName[:len(fileName)-len(pathpkg.Ext(fileName))]
+
+	name := normalizeEmojiName(fileBase)
+	// Prefix the shortcode with the folder name so emojis that share
+	// a base name in different tabs (folders) stay distinct after
+	// sending: 09梦限大/阿拉蕾呜哇.png -> :09梦限大-阿拉蕾呜哇:.
+	// Root-level emojis (admin uploads) keep their plain name.
+	if folder := pathpkg.Dir(walkPath); folder != "." {
+		name = folder + "-" + name
+	}
+
+	return models.CustomEmoji{
+		Name:  name,
+		URL:   emojiPath,
+		Cover: strings.HasSuffix(fileBase, "_cover") || fileBase == "cover",
+	}
+}
+
+func marshalEmojiList(emojiList []models.CustomEmoji) ([]byte, string, error) {
+	payload, err := json.Marshal(emojiList)
+	if err != nil {
+		return nil, "", err
+	}
+	payload = append(payload, '\n')
+	etag := fmt.Sprintf("\"%x\"", sha256.Sum256(payload))
+	return payload, etag, nil
 }
 
 func emojiTreeModTime() (time.Time, error) {
@@ -107,33 +143,21 @@ func UpdateEmojiList(force bool) (time.Time, error) {
 			return nil
 		}
 
-		emojiPath := filepath.Join(config.EmojiDir, path)
-		fileName := d.Name()
-		fileBase := fileName[:len(fileName)-len(filepath.Ext(fileName))]
-
-		name := normalizeEmojiName(fileBase)
-		// Prefix the shortcode with the folder name so emojis that share
-		// a base name in different tabs (folders) stay distinct after
-		// sending: 09梦限大/阿拉蕾呜哇.png -> :09梦限大-阿拉蕾呜哇:.
-		// Root-level emojis (admin uploads) keep their plain name.
-		if folder := filepath.Dir(path); folder != "." {
-			name = folder + "-" + name
-		}
-
-		singleEmoji := models.CustomEmoji{
-			Name:  name,
-			URL:   emojiPath,
-			Cover: strings.HasSuffix(fileBase, "_cover") || fileBase == "cover",
-		}
-		nextEmojiData = append(nextEmojiData, singleEmoji)
+		nextEmojiData = append(nextEmojiData, formatEmojiEntry(config.EmojiDir, path, d))
 		return nil
 	}
 
 	if err := fs.WalkDir(emojiFS, ".", walkFunction); err != nil {
 		return emojiCacheModTime, fmt.Errorf("unable to fetch emojis: %w", err)
 	}
+	nextJSON, nextETag, err := marshalEmojiList(nextEmojiData)
+	if err != nil {
+		return emojiCacheModTime, fmt.Errorf("unable to serialize emojis: %w", err)
+	}
 	emojiCacheLastScan = scanTime
 	emojiCacheData = nextEmojiData
+	emojiCacheJSON = nextJSON
+	emojiCacheETag = nextETag
 	emojiCacheModTime = nextModTime
 	modTime = nextModTime
 
@@ -157,6 +181,29 @@ func GetEmojiList() []models.CustomEmoji {
 	copy(emojiData, emojiCacheData)
 
 	return emojiData
+}
+
+// GetEmojiListJSON returns cached JSON bytes and ETag for the current custom emoji list.
+// Callers must treat the returned byte slice as read-only.
+func GetEmojiListJSON() ([]byte, string, error) {
+	_, scanErr := UpdateEmojiList(false)
+
+	emojiCacheMu.Lock()
+	defer emojiCacheMu.Unlock()
+
+	if emojiCacheJSON == nil {
+		if scanErr != nil {
+			return nil, "", scanErr
+		}
+		payload, etag, err := marshalEmojiList(emojiCacheData)
+		if err != nil {
+			return nil, "", err
+		}
+		emojiCacheJSON = payload
+		emojiCacheETag = etag
+	}
+
+	return emojiCacheJSON, emojiCacheETag, nil
 }
 
 // SetupEmojiDirectory ensures the custom emoji directory exists and merges in

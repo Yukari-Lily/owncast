@@ -4,8 +4,9 @@ export function createVideoSettingsMenuButton(
   videojs,
   qualities,
   latencyItemPressed: () => boolean,
-  latencyInitiallyEnabled: boolean,
+  getLatencyEnabled: () => boolean,
 ): any {
+  const safeQualities = Array.isArray(qualities) ? qualities : [];
   const VjsMenuItem = videojs.getComponent('MenuItem');
   const MenuItem = videojs.getComponent('MenuItem');
   const MenuButtonClass = videojs.getComponent('MenuButton');
@@ -23,20 +24,6 @@ export function createVideoSettingsMenuButton(
     }
   }
 
-  const lowLatencyItem = new MenuItem(player, {
-    selectable: true,
-    label: 'minimize latency (experimental)',
-  });
-  lowLatencyItem.selected(latencyInitiallyEnabled);
-  lowLatencyItem.on('click', () => {
-    const enabled: boolean = latencyItemPressed();
-    lowLatencyItem.selected(enabled);
-  });
-
-  const separator = new MenuSeparator(player, {
-    selectable: false,
-  });
-
   class MenuButton extends MenuButtonClass {
     constructor() {
       super(player);
@@ -45,6 +32,23 @@ export function createVideoSettingsMenuButton(
     // eslint-disable-next-line class-methods-use-this
     createItems() {
       const tech = player.tech({ IWillNotUseThisInPlugins: true });
+      const supportsLatencyCompensator = Boolean(tech && tech.vhs);
+      const clickEvent = 'ontouchstart' in window ? 'touchend' : 'click';
+
+      const lowLatencyItem = new MenuItem(player, {
+        selectable: true,
+        label: 'minimize latency (experimental)',
+      });
+      lowLatencyItem.selected(getLatencyEnabled());
+      lowLatencyItem.on(clickEvent, () => {
+        if (player.isDisposed?.()) return;
+        const enabled: boolean = latencyItemPressed();
+        lowLatencyItem.selected(enabled);
+      });
+
+      const separator = new MenuSeparator(player, {
+        selectable: false,
+      });
 
       const defaultAutoItem = new MenuItem(player, {
         selectable: true,
@@ -52,73 +56,72 @@ export function createVideoSettingsMenuButton(
         label: 'Auto',
       });
 
-      const items = Array(qualities.length);
-      qualities.forEach(item => {
+      const items = [];
+      const seenIndices = new Set<number>();
+      safeQualities.forEach(item => {
+        if (!item || !Number.isInteger(item.index) || item.index < 0) return;
+        if (seenIndices.has(item.index)) return;
+        seenIndices.add(item.index);
         items[item.index] = new MenuItem(player, {
           selectable: true,
           label: item.name,
         });
       });
 
-      let clickEvent;
-      if ('ontouchstart' in window) {
-        clickEvent = 'touchend'; // Use touchend event for touch devices
-      } else {
-        clickEvent = 'click'; // Use click for all other devices
-      }
-
       for (let i = 0; i < items.length; i += 1) {
         const item = items[i];
-        // Quality selected
-        item.on(clickEvent, () => {
-          // If for some reason tech doesn't exist, then don't do anything
-          if (!tech) {
-            console.warn('Invalid attempt to access null player tech');
-            return;
-          }
-          // Only enable and highlight this single, selected representation.
-          tech.vhs.representations().forEach((rep, index) => {
-            const isCurrent: boolean = index === i;
-            rep.enabled(isCurrent);
-            items[index].selected(isCurrent);
+        if (item) {
+          // Quality selected
+          item.on(clickEvent, () => {
+            // If for some reason tech doesn't exist, then don't do anything
+            if (!tech?.vhs) {
+              console.warn('Invalid attempt to access null player tech');
+              return;
+            }
+            // Only enable and highlight this single, selected representation.
+            tech.vhs.representations().forEach((rep, index) => {
+              const isCurrent: boolean = index === i;
+              rep.enabled(isCurrent);
+              items[index]?.selected(isCurrent);
+            });
+            defaultAutoItem.selected(false);
           });
-          defaultAutoItem.selected(false);
-        });
+        }
       }
 
       defaultAutoItem.on(clickEvent, () => {
+        if (!tech?.vhs) return;
         // Re-enable all representations.
         tech.vhs.representations().forEach(rep => {
           rep.enabled(true);
         });
         // Only highlight "Auto"
-        items.forEach(item => item.selected(false));
+        items.forEach(item => item?.selected(false));
         defaultAutoItem.selected(true);
       });
 
-      const supportsLatencyCompensator = !!tech && !!tech.vhs;
+      const validItems = items.filter(Boolean);
 
       // Only show the quality selector if there is more than one option.
-      if (qualities.length < 2 && supportsLatencyCompensator) {
+      if (validItems.length < 2 && supportsLatencyCompensator) {
         return [lowLatencyItem];
       }
 
-      if (qualities.length > 1 && supportsLatencyCompensator) {
-        return [defaultAutoItem, ...items, separator, lowLatencyItem];
+      if (validItems.length > 1 && supportsLatencyCompensator) {
+        return [defaultAutoItem, ...validItems, separator, lowLatencyItem];
       }
-      if (!supportsLatencyCompensator && qualities.length === 1) {
+      if (!supportsLatencyCompensator && validItems.length <= 1) {
         return [];
       }
 
-      return [defaultAutoItem, ...items];
+      return [defaultAutoItem, ...validItems];
     }
   }
 
+  // Instantiate directly without registering the closure-scoped subclass globally.
   const menuButton = new MenuButton();
   menuButton.el().setAttribute('aria-label', 'Settings');
-
   menuButton.addClass('vjs-quality-selector');
-  videojs.registerComponent('MenuButton', MenuButton);
 
   return menuButton;
 }

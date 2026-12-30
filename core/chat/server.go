@@ -128,24 +128,29 @@ func (s *Server) Addclient(conn *websocket.Conn, user *user.User, accessToken st
 
 	client.sendConnectedClientInfo()
 
+	online := getStatus().Online
 	sentUserJoinedEvent := false
-	if getStatus().Online {
-		if shouldSendJoinedMessages {
-			s.sendUserJoinedMessage(client)
-			sentUserJoinedEvent = true
-		}
-		s.sendWelcomeMessageToClient(client)
+	if online && shouldSendJoinedMessages {
+		s.sendUserJoinedMessage(client)
+		sentUserJoinedEvent = true
 	}
 
-	// Asynchronously, optionally, fetch GeoIP data.
-	go func(client *Client) {
-		client.Geo = s.geoipClient.GetGeoFromIP(ipAddress)
-		if sentUserJoinedEvent {
-			if err := onebot.SendViewerJoinedNotification(client.User.DisplayName, client.IPAddress, client.UserAgent, client.Geo); err != nil {
+	// Start GeoIP lookup and OneBot notification immediately instead of waiting
+	// behind the 7-second welcome message delay.
+	displayName := user.DisplayName
+	go func(client *Client, displayName, ipAddress, userAgent string, notify bool) {
+		geo := s.geoipClient.GetGeoFromIP(ipAddress)
+		client.SetGeo(geo)
+		if notify {
+			if err := onebot.SendViewerJoinedNotification(displayName, ipAddress, userAgent, geo); err != nil {
 				log.Errorf("unable to send OneBot viewer notification: %v", err)
 			}
 		}
-	}(client)
+	}(client, displayName, ipAddress, userAgent, sentUserJoinedEvent)
+
+	if online {
+		s.sendWelcomeMessageToClient(client)
+	}
 
 	return client
 }
@@ -364,7 +369,7 @@ func SendConnectedClientInfoToUser(userID string) error {
 
 	for _, client := range clients {
 		// Update the client's reference to its user.
-		client.User = user
+		client.SetUser(user)
 		// Send the update to the client.
 		client.sendConnectedClientInfo()
 	}

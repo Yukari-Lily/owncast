@@ -70,12 +70,36 @@ var (
 	space   = []byte{' '}
 )
 
+func (c *Client) GetGeo() *geoip.GeoDetails {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.Geo
+}
+
+func (c *Client) SetGeo(geo *geoip.GeoDetails) {
+	c.mu.Lock()
+	c.Geo = geo
+	c.mu.Unlock()
+}
+
+func (c *Client) GetUser() *user.User {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.User
+}
+
+func (c *Client) SetUser(u *user.User) {
+	c.mu.Lock()
+	c.User = u
+	c.mu.Unlock()
+}
+
 func (c *Client) sendConnectedClientInfo() {
 	payload := events.ConnectedClientInfo{
 		Event: events.Event{
 			Type: events.ConnectedUserInfo,
 		},
-		User: c.User,
+		User: c.GetUser(),
 	}
 
 	payload.SetDefaults()
@@ -177,7 +201,6 @@ func (c *Client) close() {
 		c.send = nil
 	}
 }
-
 
 func (c *Client) sendPayload(payload interface{}) {
 	var data []byte

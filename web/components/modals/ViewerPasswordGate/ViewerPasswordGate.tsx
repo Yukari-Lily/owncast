@@ -35,7 +35,11 @@ export const ViewerPasswordGate: FC<ViewerPasswordGateProps> = ({ onAuthenticate
       });
 
       if (!response.ok) {
-        setError('Server error. Please try again later.');
+        if (response.status === 429) {
+          setError('Too many attempts. Please wait a few minutes and try again.');
+        } else {
+          setError('Server error. Please try again later.');
+        }
         return;
       }
 

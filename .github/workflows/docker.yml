@@ -11,11 +11,53 @@ on:
       - 'static/img/emoji/**'
       - 'data/**'
 
+permissions:
+  contents: read
+
 env:
   DOCKERHUB_IMAGE: yukarilily/owncast
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check shell script syntax
+        run: sh -n docker-entrypoint.sh
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: '1.21'
+          cache: true
+
+      - name: Run Go checks and unit tests
+        run: |
+          go vet ./core/data ./notifications/onebot ./controllers ./controllers/admin ./controllers/moderation ./core/chat
+          go test -race -v ./core/data ./notifications/onebot ./controllers ./core/chat
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+
+      - name: Type-check frontend
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npx tsc --noEmit
+
   build-and-push:
+    needs: test
     runs-on: ubuntu-latest
 
     steps:

@@ -79,7 +79,19 @@ export const VideoJS: FC<VideoJSProps> = ({ options, onReady, 'aria-label': aria
         playerRef.current = null;
       }
     };
-  }, [ariaLabel, options]);
+  }, [options]);
+
+  // Update the accessible label in place so live stream-title changes never
+  // dispose and recreate the player instance.
+  React.useEffect(() => {
+    const el = playerRef.current?.el?.();
+    if (!el) return;
+    if (ariaLabel) {
+      el.setAttribute('aria-label', ariaLabel);
+    } else {
+      el.removeAttribute('aria-label');
+    }
+  }, [ariaLabel]);
 
   return <div ref={videoRef} data-vjs-player className={styles.player} />;
 };

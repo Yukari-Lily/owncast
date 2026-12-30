@@ -2,6 +2,7 @@ package onebot
 
 import (
 	"bytes"
+	"container/list"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,9 +20,10 @@ import (
 )
 
 const (
-	requestTimeout  = 10 * time.Second
-	maxResponseSize = 1024 * 1024
-	maxFallbackUA   = 256
+	requestTimeout     = 10 * time.Second
+	maxResponseSize    = 1024 * 1024
+	maxFallbackUA      = 256
+	maxNotifiedViewers = 10000
 )
 
 type viewerKey struct {
@@ -51,7 +53,69 @@ type sendMessageResponse struct {
 	RetCode int    `json:"retcode"`
 }
 
-var notifiedViewers sync.Map
+type viewerDedupeCache struct {
+	mu      sync.Mutex
+	limit   int
+	entries map[viewerKey]*list.Element
+	order   *list.List
+}
+
+func newViewerDedupeCache(limit int) *viewerDedupeCache {
+	return &viewerDedupeCache{
+		limit:   limit,
+		entries: make(map[viewerKey]*list.Element),
+		order:   list.New(),
+	}
+}
+
+// markSeen records key and returns true if it was newly added.
+// When the cache reaches its limit, the oldest entry is evicted in O(1) without
+// retaining references to evicted strings.
+func (c *viewerDedupeCache) markSeen(key viewerKey) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if _, exists := c.entries[key]; exists {
+		return false
+	}
+
+	if c.limit > 0 {
+		for len(c.entries) >= c.limit {
+			front := c.order.Front()
+			if front == nil {
+				break
+			}
+			oldest := c.order.Remove(front).(viewerKey)
+			delete(c.entries, oldest)
+		}
+	}
+
+	elem := c.order.PushBack(key)
+	c.entries[key] = elem
+	return true
+}
+
+func (c *viewerDedupeCache) remove(key viewerKey) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	elem, exists := c.entries[key]
+	if !exists {
+		return
+	}
+	c.order.Remove(elem)
+	delete(c.entries, key)
+}
+
+var (
+	notifiedViewers = newViewerDedupeCache(maxNotifiedViewers)
+	httpClient      = &http.Client{
+		Timeout: requestTimeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+)
 
 // SendViewerJoinedNotification sends a notification once for each unique IP and raw User-Agent pair.
 func SendViewerJoinedNotification(username, ipAddress, rawUserAgent string, geo *geoip.GeoDetails) error {
@@ -61,12 +125,12 @@ func SendViewerJoinedNotification(username, ipAddress, rawUserAgent string, geo 
 	}
 
 	key := viewerKey{ip: ipAddress, userAgent: rawUserAgent}
-	if _, loaded := notifiedViewers.LoadOrStore(key, struct{}{}); loaded {
+	if !notifiedViewers.markSeen(key) {
 		return nil
 	}
 
 	if err := send(config, formatViewerMessage(username, ipAddress, rawUserAgent, geo)); err != nil {
-		notifiedViewers.Delete(key)
+		notifiedViewers.remove(key)
 		return err
 	}
 
@@ -113,20 +177,22 @@ func send(config models.OneBotConfiguration, text string) error {
 		req.Header.Set("Authorization", "Bearer "+config.AccessToken)
 	}
 
-	client := &http.Client{Timeout: requestTimeout}
-	resp, err := client.Do(req)
+	resp, err := httpClient.Do(req)
 	if err != nil {
 		return fmt.Errorf("send OneBot request: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseSize))
 		return fmt.Errorf("OneBot returned HTTP status %d", resp.StatusCode)
 	}
 
 	var result sendMessageResponse
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseSize)).Decode(&result); err != nil {
-		return fmt.Errorf("decode OneBot response: %w", err)
+	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, maxResponseSize)).Decode(&result)
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxResponseSize))
+	if decodeErr != nil {
+		return fmt.Errorf("decode OneBot response: %w", decodeErr)
 	}
 	if result.Status != "ok" || result.RetCode != 0 {
 		detail := result.Wording

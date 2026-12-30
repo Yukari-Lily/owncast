@@ -30,15 +30,29 @@ export default function ConfigSecret() {
   }
 
   useEffect(() => {
-    setFormDataValues({
+    setFormDataValues(current => ({
       viewerPasswordEnabled,
-      viewerPassword: viewerPassword || '',
-    });
-  }, [serverConfig]);
+      viewerPassword: current?.viewerPassword || '',
+    }));
+  }, [viewerPasswordEnabled]);
+
+  useEffect(() => {
+    setFormDataValues(current => ({
+      viewerPasswordEnabled: current?.viewerPasswordEnabled ?? viewerPasswordEnabled,
+      viewerPassword: '',
+    }));
+  }, [viewerPassword]);
 
   if (!formDataValues) {
     return null;
   }
+
+  const passwordProps = {
+    ...TEXTFIELD_PROPS_VIEWER_PASSWORD,
+    placeholder: viewerPassword
+      ? 'Password is set — leave blank to keep, or enter a new password'
+      : TEXTFIELD_PROPS_VIEWER_PASSWORD.placeholder,
+  };
 
   return (
     <div className="config-server-details-form">
@@ -52,9 +66,9 @@ export default function ConfigSecret() {
         />
         <TextFieldWithSubmit
           fieldName="viewerPassword"
-          {...TEXTFIELD_PROPS_VIEWER_PASSWORD}
+          {...passwordProps}
           value={formDataValues.viewerPassword}
-          initialValue={viewerPassword || ''}
+          initialValue=""
           onChange={handleFieldChange}
         />
       </div>

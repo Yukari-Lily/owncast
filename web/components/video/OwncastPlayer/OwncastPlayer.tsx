@@ -37,6 +37,9 @@ export const OwncastPlayer: FC<OwncastPlayerProps> = ({
   const playbackMetricsRef = React.useRef<PlaybackMetrics | null>(null);
   const latencyCompensatorRef = React.useRef<LatencyCompensator | null>(null);
   const latencyCompensatorEnabledRef = React.useRef(false);
+  const settingsMenuButtonRef = React.useRef<any>(null);
+  const settingsMenuHasVhsRef = React.useRef(false);
+  const vhsSyncTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const [videoPlaying, setVideoPlaying] = useRecoilState<boolean>(isVideoPlayingAtom);
   const clockSkew = useRecoilValue<Number>(clockSkewAtom);
   const clockSkewRef = React.useRef(clockSkew);
@@ -95,34 +98,86 @@ export const OwncastPlayer: FC<OwncastPlayerProps> = ({
 
     // VHS is required.
     if (!tech || !tech.vhs) {
-      return;
+      return false;
     }
 
     if (!latencyCompensatorRef.current) {
       startLatencyCompensator(player);
     }
+    return true;
+  };
+
+  const refreshSettingsMenu = player => {
+    if (!player || player.isDisposed() || playerRef.current !== player) {
+      return;
+    }
+    const ready = setupLatencyCompensator(player);
+    if (settingsMenuButtonRef.current && settingsMenuHasVhsRef.current !== ready) {
+      settingsMenuHasVhsRef.current = ready;
+      settingsMenuButtonRef.current.update?.();
+    }
+  };
+
+  const clearVhsSyncTimer = () => {
+    if (vhsSyncTimerRef.current !== null) {
+      clearTimeout(vhsSyncTimerRef.current);
+      vhsSyncTimerRef.current = null;
+    }
+  };
+
+  const scheduleVhsSettingsSync = (player, attempt = 0) => {
+    clearVhsSyncTimer();
+    if (!player || player.isDisposed() || playerRef.current !== player) {
+      return;
+    }
+    const tech = player.tech({ IWillNotUseThisInPlugins: true });
+    if (tech && tech.vhs) {
+      refreshSettingsMenu(player);
+      return;
+    }
+    if (attempt >= 20) {
+      return;
+    }
+    vhsSyncTimerRef.current = setTimeout(() => {
+      vhsSyncTimerRef.current = null;
+      scheduleVhsSettingsSync(player, attempt + 1);
+    }, 250);
   };
 
   const createSettings = async (player, videojs) => {
-    const videoQualities = await VideoSettingsService.getVideoQualities();
+    let videoQualities = [];
+    try {
+      videoQualities = await VideoSettingsService.getVideoQualities();
+    } catch (error) {
+      console.error('Failed to fetch video qualities; keeping latency menu available.', error);
+    }
     if (player.isDisposed() || playerRef.current !== player) {
       return;
     }
 
-    setupLatencyCompensator(player);
+    const ready = setupLatencyCompensator(player);
+    if (settingsMenuButtonRef.current) {
+      if (settingsMenuHasVhsRef.current !== ready) {
+        settingsMenuHasVhsRef.current = ready;
+        settingsMenuButtonRef.current.update?.();
+      }
+      scheduleVhsSettingsSync(player);
+      return;
+    }
     const menuButton = createVideoSettingsMenuButton(
       player,
       videojs,
       videoQualities,
       toggleLatencyCompensator,
-      latencyCompensatorEnabledRef.current,
+      () => latencyCompensatorEnabledRef.current,
     );
-    player.controlBar.addChild(
-      menuButton,
-      {},
-      // eslint-disable-next-line no-underscore-dangle
-      player.controlBar.children_.length - 2,
-    );
+    settingsMenuButtonRef.current = menuButton;
+    settingsMenuHasVhsRef.current = ready;
+    // eslint-disable-next-line no-underscore-dangle
+    const insertIndex = Math.max(0, (player.controlBar.children_?.length || 0) - 2);
+    player.controlBar.addChild(menuButton, {}, insertIndex);
+    // Re-sync once VHS attaches if it wasn't initialized yet when the menu mounted.
+    scheduleVhsSettingsSync(player);
   };
 
   const setupAirplay = (player, videojs) => {
@@ -211,10 +266,18 @@ export const OwncastPlayer: FC<OwncastPlayerProps> = ({
       pingRef.current?.stop();
       playbackMetricsRef.current?.stop();
       playbackMetricsRef.current = null;
+      clearVhsSyncTimer();
+      settingsMenuButtonRef.current = null;
+      settingsMenuHasVhsRef.current = false;
       stopLatencyCompensator();
       playerRef.current = null;
       setVideoPlaying(false);
     });
+
+    player.on('loadstart', () => refreshSettingsMenu(player));
+    player.on('loadedmetadata', () => refreshSettingsMenu(player));
+    player.on('loadeddata', () => refreshSettingsMenu(player));
+    player.on('canplay', () => refreshSettingsMenu(player));
 
     player.on('playing', () => {
       console.debug('player is playing');
@@ -250,6 +313,9 @@ export const OwncastPlayer: FC<OwncastPlayerProps> = ({
 
   useEffect(
     () => () => {
+      clearVhsSyncTimer();
+      settingsMenuButtonRef.current = null;
+      settingsMenuHasVhsRef.current = false;
       stopLatencyCompensator();
       playbackMetricsRef.current?.stop();
       playbackMetricsRef.current = null;
